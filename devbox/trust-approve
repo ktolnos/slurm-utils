@@ -35,7 +35,7 @@ answered=0
 # going until the screen stops showing one.
 for _ in 1 2 3 4 5 6 7 8; do
     s=$(screen)
-    printf '%s\n' "$s" | tail -1 | grep -q 'Enter to confirm' || break
+    printf '%s\n' "$s" | tail -1 | grep -qi 'enter to confirm' || break   # footer was "Enter…" until 2.1.354 lowercased it
     # The directory starts on the line after the (last) header. A path longer
     # than the pane is wide continues on the following lines -- the window is
     # made 200 wide, but an attached narrower client shrinks it -- so join
