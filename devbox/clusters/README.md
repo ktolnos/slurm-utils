@@ -13,6 +13,15 @@ than in one fixed root. A per-project copy would have to be repeated in, and
 would litter, every repo they are ever pointed at — and would be a second
 place the same cluster facts are written down.
 
+One exception is kept working rather than encouraged. A repo from the time
+these rules were symlinked into each session root still has `@AGENTS.md` in its
+`CLAUDE.md` and `/AGENTS.md` in its `.gitignore`; a clone has neither the link
+nor the rules behind it. `active-project <dir>` and `devbox-up`'s preflight (`up`,
+`restart`, `config`) therefore link `AGENTS.md` to this cluster's file in the project, and
+in the repos directly inside it, wherever a `CLAUDE.md` asks for it and no
+`AGENTS.md` of the repo's own is there (`active-project --link-rules [dir]`
+does only that). Claude then meets the same file twice, here and at user level.
+
 Two rules for anything in here:
 
 - **Import shared rules, never copy them.** Use a fully absolute

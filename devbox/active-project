@@ -15,6 +15,8 @@
 #   active-project --clear         unset it
 #   active-project --hook          emit SessionStart JSON (used by the hook)
 #   active-project --trust-status [dir]   exit 0 if that project is trusted
+#   active-project --link-rules [dir]     give repos that import @AGENTS.md the
+#                                         cluster's rules (also done on set)
 #
 # The value lives in $DEVBOX_STATE/active-project, per cluster, because the work
 # in flight on one cluster has nothing to do with another's. $DEVBOX_PROJECT
@@ -106,6 +108,37 @@ except Exception:
 PYT
 }
 
+# A repo set up while the cluster rules were symlinked into each session root
+# still asks for them: its CLAUDE.md imports `@AGENTS.md`, a git-ignored link a
+# clone does not carry. Nothing has made that link since the rules moved to
+# user-level memory, so every fresh checkout imports a file that is not there
+# (unlearning-reward-hacking on tidewater, 2026-11-27). Claude still has the
+# rules, from user-level memory; anything that reads only AGENTS.md has none.
+#
+# So make the link, for the project and for the repos directly inside it -- a
+# root that holds several projects, which is tidewater's layout. Only for a repo
+# that asks (an `@AGENTS.md` line in its CLAUDE.md), so nothing lands in a repo
+# that never used this. A real AGENTS.md, or a link to somewhere else, is the
+# project's own and is left alone; a link to another cluster's rules (a tree
+# copied between clusters) or to a devbox that is not there is repointed.
+link_rules() {
+    local root=$1 rules="$DEVBOX_DIR/clusters/${DEVBOX_CLUSTER:-}/AGENTS.md" d t
+    [ -f "$rules" ] || return 0
+    for d in "$root" "$root"/*/; do
+        d=${d%/}
+        [ -f "$d/CLAUDE.md" ] || continue
+        grep -qE '^[[:space:]]*@AGENTS\.md[[:space:]]*$' "$d/CLAUDE.md" || continue
+        if [ -L "$d/AGENTS.md" ]; then
+            t=$(readlink "$d/AGENTS.md")
+            [ "$t" = "$rules" ] && continue
+            case "$t" in */devbox/clusters/*/AGENTS.md) ;; *) continue ;; esac
+        elif [ -e "$d/AGENTS.md" ]; then
+            continue
+        fi
+        ln -sfn "$rules" "$d/AGENTS.md" && echo "linked $d/AGENTS.md -> $rules"
+    done
+}
+
 read_project() {
     # An explicit override wins, so a single command or shell can point
     # somewhere else without disturbing what every other session sees.
@@ -156,6 +189,12 @@ PYH
     if is_trusted "$d"; then echo "trusted: $d"
     else echo "NOT trusted: $d" >&2; exit 1; fi
     ;;
+--link-rules)
+    # For devbox-up preflight, and by hand after cloning a repo into the project.
+    d=${2:-}
+    [ -n "$d" ] || d=$(read_project) || { echo "no active project set" >&2; exit 2; }
+    link_rules "$d"
+    ;;
 --clear)
     rm -f "$FILE"; echo "active project cleared ($FILE)"
     ;;
@@ -195,6 +234,7 @@ show|"")
         echo "trusted: $dir"
     fi
 
+    link_rules "$dir"
     mkdir -p "$STATE"
     printf '%s\n' "$dir" > "$FILE"
     echo "active project: $dir"

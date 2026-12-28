@@ -215,6 +215,11 @@ preflight() {
         bad=1
     fi
 
+    # A repo whose CLAUDE.md imports `@AGENTS.md` expects that file to be a
+    # link to this cluster's rules, which a clone does not carry. Checked at
+    # every preflight, so a repo cloned into the project since is covered too.
+    "$DEVBOX_DIR/active-project" --link-rules "$workdir"
+
     # AGENTS.md reaches the portable rules through an absolute
     # @~/slurm-utils/devbox/AGENTS.shared.md path, which counts as an EXTERNAL
     # include -- so on a root that has never approved one, every slot comes up
