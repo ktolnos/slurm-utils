@@ -29,12 +29,38 @@ SESSION=claude
 LOG="$(devbox_tunnel_log)"
 
 have_window() { tmux list-windows -t "$SESSION" -F '#{window_name}' 2>/dev/null | grep -qx tunnel; }
-running() {
-    have_window || return 1
-    # A window whose foreground process is a shell has lost its tunnel.
-    case "$(tmux display-message -p -t "$SESSION:tunnel" '#{pane_current_command}')" in
-        bash|sh|zsh) return 1 ;;
-    esac
+# Look for the tunnel process itself, not at what the window shows: the window
+# reads as `bash` whenever a shell VS Code spawned happens to be in front.
+tunnel_pid() { pgrep -o -u "$UID" -f "^$DEVBOX_CODE_BIN tunnel .*--name $DEVBOX_NAME( |\$)"; }
+running() { [ -n "$(tunnel_pid)" ]; }
+
+# End the tunnel in session $1 with everything VS Code started in it. Ctrl-C's
+# signal goes first so `code tunnel` can sign off from the relay, but its server
+# outlives that, holding memory for nobody -- hence the rest of the session.
+# CONT because a suspended process only acts on TERM once it is resumed.
+end_session() {
+    local sid=$1 i sig
+    pkill -INT -s "$sid" -f "^$DEVBOX_CODE_BIN tunnel "
+    for sig in TERM KILL; do
+        for i in 1 2 3; do pgrep -s "$sid" >/dev/null || return 0; sleep 1; done
+        pkill "-$sig" -s "$sid"; pkill -CONT -s "$sid"
+    done
+}
+
+# What the window runs. The tunnel gets a session of its own, with no terminal:
+# extensions start interactive shells (`bash -lic`, to read PATH), and those
+# fight over a terminal if there is one. One that is killed while holding it
+# leaves the next to stop the whole process group with SIGTTIN -- the tunnel
+# freezes, `T` in ps, and VS Code sits at "reconnecting". `fg` only helps until
+# the next such shell. This wrapper stays in the window so that closing it, or
+# killing the box's tmux session, still takes the tunnel down.
+run() {
+    setsid "$DEVBOX_CODE_BIN" tunnel --accept-server-license-terms --name "$DEVBOX_NAME" \
+        >> "$LOG" 2>&1 < /dev/null &
+    local pid=$!   # also its session id: a script's background job is no group leader, so setsid does not fork
+    trap 'trap "" INT TERM HUP; end_session "$pid"; exit' INT TERM HUP
+    wait "$pid"
+    end_session "$pid"
 }
 
 start() {
@@ -45,33 +71,39 @@ start() {
         echo "tunnel: code CLI not authenticated -- run '$DEVBOX_CODE_BIN tunnel user login --provider github'"; return 1; }
     rm -f "$VSCODE_CLI_DATA_DIR/tunnel-stable.lock"   # stale lock from a killed box
     mkdir -p "$DEVBOX_LOG_DIR"
-    have_window || tmux new-window -d -t "$SESSION" -n tunnel -c "$HOME"
+    # A fresh window each time: one left over may still have a start queued.
+    have_window && tmux kill-window -t "$SESSION:tunnel"
+    tmux new-window -d -t "$SESSION" -n tunnel -c "$HOME"
     # The working directory of the agents becomes the default folder in the
     # vscode.dev/tunnel/... link. Never pipe `code tunnel` through tee
     # unattended -- unauthenticated it redraws an interactive picker forever,
     # hundreds of MB in under a minute. Hence the guard above, and the
     # truncation in devbox.sh's watchdog.
-    local wd; wd=$("$DEVBOX_DIR/active-project" 2>/dev/null); [ -d "$wd" ] || wd=$DEVBOX_ROOT
-    tmux send-keys -t "$SESSION:tunnel" \
-        "cd '$wd'; '$DEVBOX_CODE_BIN' tunnel --accept-server-license-terms --name $DEVBOX_NAME >> '$LOG' 2>&1" C-m
-    echo "tunnel: started -- https://vscode.dev/tunnel/$DEVBOX_NAME (log: $LOG)"
+    local wd i; wd=$("$DEVBOX_DIR/active-project" 2>/dev/null); [ -d "$wd" ] || wd=$DEVBOX_ROOT
+    # Settings passed on, so that the window's shell cannot arrive at other ones.
+    tmux send-keys -t "$SESSION:tunnel" "cd '$wd'; DEVBOX_NAME='$DEVBOX_NAME' DEVBOX_CODE_BIN='$DEVBOX_CODE_BIN' DEVBOX_LOG_DIR='$DEVBOX_LOG_DIR' DEVBOX_VSCODE_DATA_DIR='$DEVBOX_VSCODE_DATA_DIR' '$DEVBOX_DIR/devbox-tunnel' run" C-m
+    # The window's login shell can take most of a minute (automounts), so wait
+    # for the tunnel rather than announce one that is not there yet.
+    for ((i = 0; i < 90; i++)); do
+        running && { echo "tunnel: started -- https://vscode.dev/tunnel/$DEVBOX_NAME (log: $LOG)"; return 0; }
+        sleep 1
+    done
+    echo "tunnel: not up after 90 s -- look at the 'tunnel' tmux window and $LOG"; return 1
 }
 
 stop() {
-    if ! have_window; then echo "tunnel: not running"; return 0; fi
-    # Ctrl-C first so `code tunnel` takes its server down with it; a bare
-    # kill-window SIGHUPs the pane and can leave the server's node processes
-    # behind, still holding memory, for nobody.
-    tmux send-keys -t "$SESSION:tunnel" C-c
-    local i
-    for i in 1 2 3 4 5 6 7 8 9 10; do running || break; sleep 1; done
+    local pid; pid=$(tunnel_pid)
+    [ -n "$pid" ] || have_window || { echo "tunnel: not running"; return 0; }
+    [ -z "$pid" ] || end_session "$(ps -o sid= -p "$pid" | tr -d ' ')"
     tmux kill-window -t "$SESSION:tunnel" 2>/dev/null
+    if running; then echo "tunnel: still running (pid $(tunnel_pid))"; return 1; fi
     echo "tunnel: stopped"
 }
 
 case "${1:-status}" in
     start)  start ;;
     stop)   stop ;;
+    run)    run ;;   # internal: what `start` types into the window
     status) if running; then echo "tunnel: running -- https://vscode.dev/tunnel/$DEVBOX_NAME"
             else echo "tunnel: not running$([ "$DEVBOX_TUNNEL" = 0 ] && echo ' (on demand: devbox-up tunnel start)')"; fi ;;
     *)      sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
