@@ -190,6 +190,9 @@ case "$DEVBOX_CLUSTER" in
         DEVBOX_SUBMIT_DIR="${DEVBOX_SUBMIT_DIR:-${SCRATCH:-/scratch/$USER}}"
         DEVBOX_ACCOUNT="${DEVBOX_ACCOUNT:-humanpref-igor}"
         DEVBOX_CPUS="${DEVBOX_CPUS:-1}"
+        # Six sessions share that 12 GB with the VS Code server; an idle one
+        # holds about 0.2 GB (measured 2026-12-29).
+        DEVBOX_SLOTS="${DEVBOX_SLOTS:-1 2 3 4 5 6}"
         ;;
     *)
         # Unknown cluster: the defaults are the portable ones. If the first
